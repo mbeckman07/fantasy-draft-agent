@@ -1,2 +1,1 @@
-Runtime database and generated ranking files live here.
-These are intentionally ignored by Git.
+Local runtime data is stored here and is ignored by Git.

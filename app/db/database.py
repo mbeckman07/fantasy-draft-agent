@@ -1,22 +1,22 @@
 import sqlite3
-from pathlib import Path
 from contextlib import contextmanager
+from pathlib import Path
 
 DB_PATH = Path("data/fantasy_draft_agent.db")
 
 SCHEMA = """
 PRAGMA foreign_keys=ON;
 
-CREATE TABLE IF NOT EXISTS config (
-    id INTEGER PRIMARY KEY CHECK (id=1),
-    league_id INTEGER,
-    season INTEGER,
+CREATE TABLE IF NOT EXISTS league_config (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    league_id INTEGER NOT NULL,
+    season INTEGER NOT NULL,
     league_name TEXT,
     team_count INTEGER,
-    my_team_id INTEGER,
     my_team_name TEXT,
-    draft_slot INTEGER,
-    draft_type TEXT DEFAULT 'snake',
+    roster_json TEXT,
+    scoring_json TEXT,
+    unsupported_scoring_json TEXT,
     updated_at TEXT
 );
 
@@ -26,39 +26,37 @@ CREATE TABLE IF NOT EXISTS players (
     position TEXT,
     nfl_team TEXT,
     injury_status TEXT,
-    bye_week INTEGER,
-    espn_projected_points REAL,
-    previous_actual_points REAL,
-    espn_rank REAL,
+    espn_projection REAL,
     updated_at TEXT
 );
 
-CREATE TABLE IF NOT EXISTS projection_sources (
+
+CREATE TABLE IF NOT EXISTS projections (
     espn_player_id INTEGER NOT NULL,
     season INTEGER NOT NULL,
     source_name TEXT NOT NULL,
-    projected_points REAL,
-    source_weight REAL NOT NULL DEFAULT 1.0,
-    PRIMARY KEY (espn_player_id, season, source_name)
-);
-
-CREATE TABLE IF NOT EXISTS blended_projections (
-    espn_player_id INTEGER NOT NULL,
-    season INTEGER NOT NULL,
     projected_points REAL NOT NULL,
-    source_count INTEGER NOT NULL,
-    source_breakdown TEXT,
-    PRIMARY KEY (espn_player_id, season)
+    scoring_coverage REAL NOT NULL,
+    detail_json TEXT,
+    PRIMARY KEY (espn_player_id, season, source_name),
+    FOREIGN KEY (espn_player_id) REFERENCES players(espn_player_id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS rankings (
     season INTEGER NOT NULL,
-    rank INTEGER NOT NULL,
+    draft_rank INTEGER NOT NULL,
+    projection_rank INTEGER NOT NULL,
+    vbd_rank INTEGER NOT NULL,
     espn_player_id INTEGER NOT NULL,
     projected_points REAL NOT NULL,
-    PRIMARY KEY (season, rank)
+    replacement_points REAL,
+    vbd REAL NOT NULL,
+    scarcity REAL NOT NULL DEFAULT 0,
+    draft_score REAL NOT NULL DEFAULT 0,
+    position_rank INTEGER,
+    PRIMARY KEY (season, draft_rank),
+    FOREIGN KEY (espn_player_id) REFERENCES players(espn_player_id) ON DELETE CASCADE
 );
-
 CREATE TABLE IF NOT EXISTS draft_picks (
     league_id INTEGER NOT NULL,
     season INTEGER NOT NULL,
@@ -69,9 +67,10 @@ CREATE TABLE IF NOT EXISTS draft_picks (
     player_name TEXT,
     fantasy_team_id INTEGER,
     fantasy_team_name TEXT,
-    source TEXT,
+    source TEXT NOT NULL DEFAULT 'espn',
     PRIMARY KEY (league_id, season, overall_pick)
 );
+
 """
 
 @contextmanager

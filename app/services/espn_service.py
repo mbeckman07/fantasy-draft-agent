@@ -1,9 +1,12 @@
+import json
 import os
 from datetime import datetime, timezone
+
 from dotenv import load_dotenv
 from espn_api.football import League
 
 from app.db.database import db
+from app.services.scoring_service import unsupported_scoring_rules, scoring_audit
 
 load_dotenv(".env")
 
@@ -17,7 +20,7 @@ def _safe(obj, attr, default=None):
     except Exception:
         return default
 
-def league():
+def get_league():
     s2 = os.getenv("ESPN_S2")
     swid = os.getenv("SWID")
     if not s2 or not swid:
@@ -29,150 +32,128 @@ def league():
         swid=swid,
     )
 
+def _settings_payload(lg):
+    # IMPORTANT: use espn-api's authenticated request object, not a separate
+    # requests call to ESPN.
+    data = lg.espn_request.league_get(params={"view": "mSettings"})
+    settings = data.get("settings") or {}
+    scoring = (settings.get("scoringSettings") or {}).get("scoringItems") or []
+    roster = settings.get("rosterSettings") or {}
+    return settings, scoring, roster
+
 def sync_league():
-    lg = league()
-    settings = lg.settings
-    my_team = next(
-        (t for t in lg.teams if (_safe(t, "team_name", "") or "").strip().lower() == MY_TEAM_NAME.strip().lower()),
-        None
-    )
+    lg = get_league()
+    settings, scoring_items, roster = _settings_payload(lg)
+    audit = scoring_audit(scoring_items)
+    unsupported = unsupported_scoring_rules(scoring_items)
+
     now = datetime.now(timezone.utc).isoformat()
     with db() as con:
         con.execute("""
-            INSERT INTO config
-            (id,league_id,season,league_name,team_count,my_team_id,my_team_name,updated_at)
-            VALUES (1,?,?,?,?,?,?,?)
+            INSERT INTO league_config
+            (id,league_id,season,league_name,team_count,my_team_name,
+             roster_json,scoring_json,unsupported_scoring_json,updated_at)
+            VALUES (1,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
-                league_id=excluded.league_id,
-                season=excluded.season,
-                league_name=excluded.league_name,
-                team_count=excluded.team_count,
-                my_team_id=excluded.my_team_id,
-                my_team_name=excluded.my_team_name,
-                updated_at=excluded.updated_at
+              league_name=excluded.league_name,
+              team_count=excluded.team_count,
+              my_team_name=excluded.my_team_name,
+              roster_json=excluded.roster_json,
+              scoring_json=excluded.scoring_json,
+              unsupported_scoring_json=excluded.unsupported_scoring_json,
+              updated_at=excluded.updated_at
         """, (
-            LEAGUE_ID, SEASON, _safe(settings, "name", f"League {LEAGUE_ID}"),
+            LEAGUE_ID, SEASON,
+            settings.get("name") or _safe(lg.settings, "name", f"League {LEAGUE_ID}"),
             len(lg.teams),
-            _safe(my_team, "team_id") if my_team else None,
-            _safe(my_team, "team_name", MY_TEAM_NAME) if my_team else MY_TEAM_NAME,
-            now
+            MY_TEAM_NAME,
+            json.dumps(roster),
+            json.dumps(scoring_items),
+            json.dumps(unsupported),
+            now,
         ))
+
     return {
-        "league_name": _safe(settings, "name", f"League {LEAGUE_ID}"),
+        "league_name": settings.get("name") or _safe(lg.settings, "name", ""),
         "team_count": len(lg.teams),
-        "my_team_id": _safe(my_team, "team_id") if my_team else None,
-        "my_team_name": _safe(my_team, "team_name", MY_TEAM_NAME) if my_team else MY_TEAM_NAME,
-        "teams": [{"team_id": _safe(t, "team_id"), "team_name": _safe(t, "team_name", "")} for t in lg.teams],
+        "scoring_rules": len([x for x in scoring_items if x.get("points") not in (0,0.0,None)]),
+        "unsupported_rules": unsupported,
+        "scoring_audit": audit,
+        "lineup_slots": roster.get("lineupSlotCounts") or {},
     }
 
-def _season_stat_record(player, season, stat_source_id):
+def _season_applied_total(player, season, stat_source_id):
     """
-    Find ESPN's season-level fantasy record for the requested season/source.
+    Return ESPN league-scored season total.
 
-    statSourceId:
-      0 = actual stats
-      1 = projected stats
+    Preferred public espn-api fields:
+      projected_total_points -> season projection
+      total_points           -> actual season total
 
-    scoringPeriodId 0 + statSplitTypeId 0 is the full-season record.
-    ESPN's appliedTotal is already scored using THIS league's scoring rules.
+    Raw stats parsing remains a fallback because player object shapes vary.
     """
+    # espn-api's BoxPlayer/Player objects commonly expose these directly.
+    if int(stat_source_id) == 1:
+        value = _safe(player, "projected_total_points")
+        if value is not None:
+            try:
+                return float(value)
+            except Exception:
+                pass
+    else:
+        value = _safe(player, "total_points")
+        if value is not None:
+            try:
+                return float(value)
+            except Exception:
+                pass
+
     stats = _safe(player, "stats", None)
 
-    records = []
-    if isinstance(stats, list):
-        records = [x for x in stats if isinstance(x, dict)]
-    elif isinstance(stats, dict):
-        records = [x for x in stats.values() if isinstance(x, dict)]
+    # Common espn-api normalized shape:
+    # {0: {"projected_points": ..., "points": ...}, ...}
+    if isinstance(stats, dict):
+        # Prefer season aggregate key 0 if present.
+        candidates = []
+        for key in (0, "0", season, str(season)):
+            blob = stats.get(key)
+            if isinstance(blob, dict):
+                candidates.append(blob)
+        candidates.extend(v for v in stats.values() if isinstance(v, dict))
 
-    exact = []
-    fallback = []
-    for blob in records:
-        season_id = blob.get("seasonId") or blob.get("season_id")
-        source_id = blob.get("statSourceId") if blob.get("statSourceId") is not None else blob.get("stat_source_id")
-        scoring_period = blob.get("scoringPeriodId") if blob.get("scoringPeriodId") is not None else blob.get("scoring_period_id")
-        split_type = blob.get("statSplitTypeId") if blob.get("statSplitTypeId") is not None else blob.get("stat_split_type_id")
+        wanted = "projected_points" if int(stat_source_id) == 1 else "points"
+        for blob in candidates:
+            value = blob.get(wanted)
+            if value is not None:
+                try:
+                    return float(value)
+                except Exception:
+                    pass
 
-        try:
-            season_ok = int(season_id) == int(season)
-        except Exception:
-            season_ok = False
-        try:
-            source_ok = int(source_id) == int(stat_source_id)
-        except Exception:
-            source_ok = False
-
-        if not (season_ok and source_ok):
-            continue
-
-        if scoring_period in (0, "0", None) and split_type in (0, "0", None):
-            exact.append(blob)
-        else:
-            fallback.append(blob)
-
-    if exact:
-        return exact[0]
-
-    # Only use a fallback if it clearly looks like a season record.
-    for blob in fallback:
-        if blob.get("externalId") in (str(season), season):
-            return blob
-
-    return None
-
-
-def _extract_applied_total(player, season, stat_source_id):
-    record = _season_stat_record(player, season, stat_source_id)
-    if not record:
-        return None
-    value = record.get("appliedTotal")
-    if value is None:
-        value = record.get("applied_total")
-    if isinstance(value, (int, float)):
-        return float(value)
-    try:
-        return float(value)
-    except Exception:
-        return None
-
-
-def _extract_projected_points(player):
-    # PRIMARY SOURCE: ESPN's full-season projected appliedTotal.
-    # This is already calculated using the connected league's scoring system.
-    value = _extract_applied_total(player, SEASON, 1)
-    if value is not None:
-        return value
-
-    # Fallbacks for player objects that omit the full season record.
-    for attr in ("projected_total_points", "projected_points"):
-        v = _safe(player, attr)
-        if isinstance(v, (int, float)):
-            return float(v)
-
-    stats = _safe(player, "stats", None)
+    # Raw ESPN payload shape: list of season stat records.
     if isinstance(stats, list):
         for blob in stats:
-            if isinstance(blob, dict) and isinstance(blob.get("projected_points"), (int, float)):
-                return float(blob["projected_points"])
+            if not isinstance(blob, dict):
+                continue
+            try:
+                season_ok = int(blob.get("seasonId") or 0) == int(season)
+                source_ok = int(blob.get("statSourceId") or 0) == int(stat_source_id)
+                period_ok = int(blob.get("scoringPeriodId") or 0) == 0
+            except Exception:
+                continue
+
+            if season_ok and source_ok and period_ok:
+                value = blob.get("appliedTotal")
+                if value is not None:
+                    try:
+                        return float(value)
+                    except Exception:
+                        pass
+
     return None
 
-
-def _extract_previous_actual_points(player):
-    # ESPN full-season ACTUAL appliedTotal from last season, also in this league scoring.
-    return _extract_applied_total(player, SEASON - 1, 0)
-
-def _extract_rank(player):
-    for attr in ("rank", "posRank"):
-        v = _safe(player, attr)
-        if isinstance(v, (int, float)):
-            return float(v)
-    return None
-
-def sync_player_pool(limit=700):
-    lg = league()
-
-    # Build a complete pool: all currently rostered players plus free agents.
-    # This avoids losing high-value players that ESPN still shows on a roster
-    # before the new draft resets.
+def sync_players(limit=700):
+    lg = get_league()
     by_id = {}
 
     for team in lg.teams:
@@ -186,71 +167,98 @@ def sync_player_pool(limit=700):
         if pid is not None:
             by_id[pid] = p
 
-    pool = list(by_id.values())
     now = datetime.now(timezone.utc).isoformat()
-    count = 0
-    projection_count = 0
-
     with db() as con:
-        # Refresh ESPN's projection source cleanly each time.
-        con.execute(
-            "DELETE FROM projection_sources WHERE season=? AND source_name='ESPN'",
-            (SEASON,)
-        )
-
-        for p in pool:
+        for p in by_id.values():
             pid = _safe(p, "playerId")
-            if pid is None:
-                continue
-
             name = _safe(p, "name", "") or _safe(p, "playerName", "")
             pos = _safe(p, "position", "")
-            nfl_team = _safe(p, "proTeam", "") or _safe(p, "proTeamAbbrev", "")
+            team = _safe(p, "proTeamAbbrev", "") or _safe(p, "proTeam", "")
             injury = _safe(p, "injuryStatus", "") or _safe(p, "injury_status", "")
-            bye = _safe(p, "bye_week")
-            proj = _extract_projected_points(p)
-            rank = _extract_rank(p)
-            previous_actual = _extract_previous_actual_points(p)
-
             con.execute("""
                 INSERT INTO players
-                (espn_player_id,name,position,nfl_team,injury_status,bye_week,espn_projected_points,previous_actual_points,espn_rank,updated_at)
-                VALUES (?,?,?,?,?,?,?,?,?,?)
+                (espn_player_id,name,position,nfl_team,injury_status,espn_projection,updated_at)
+                VALUES (?,?,?,?,?,?,?)
                 ON CONFLICT(espn_player_id) DO UPDATE SET
-                    name=excluded.name,
-                    position=excluded.position,
-                    nfl_team=excluded.nfl_team,
-                    injury_status=excluded.injury_status,
-                    bye_week=excluded.bye_week,
-                    espn_projected_points=excluded.espn_projected_points,
-                    previous_actual_points=excluded.previous_actual_points,
-                    espn_rank=excluded.espn_rank,
-                    updated_at=excluded.updated_at
-            """, (pid, name, pos, str(nfl_team), str(injury), bye, proj, previous_actual, rank, now))
+                  name=excluded.name,
+                  position=excluded.position,
+                  nfl_team=excluded.nfl_team,
+                  injury_status=excluded.injury_status,
+                  espn_projection=excluded.espn_projection,
+                  updated_at=excluded.updated_at
+            """, (
+                pid, name, pos, str(team), str(injury), _season_applied_total(p, SEASON, 1), now
+            ))
 
-            if proj is not None:
-                con.execute("""
-                    INSERT INTO projection_sources
-                    (espn_player_id,season,source_name,projected_points,source_weight)
-                    VALUES (?,?,?,?,?)
-                    ON CONFLICT(espn_player_id,season,source_name) DO UPDATE SET
-                        projected_points=excluded.projected_points,
-                        source_weight=excluded.source_weight
-                """, (pid, SEASON, "ESPN", proj, 0.50))
-                projection_count += 1
-            count += 1
+    with db() as con:
+        projected = con.execute("""
+            SELECT COUNT(*) AS n FROM players
+            WHERE position IN ('QB','RB','WR','TE')
+              AND espn_projection IS NOT NULL
+        """).fetchone()["n"]
 
     return {
-        "players": count,
-        "espn_projections": projection_count,
-        "missing_projections": count - projection_count
+        "players": len(by_id),
+        "offensive_players_with_projection": projected
     }
 
+def sync_espn_projections():
+    """
+    Copy ESPN's league-scored 2026 appliedTotal into the projections table.
+    No external projection source is required.
+    """
+    with db() as con:
+        rows = [dict(r) for r in con.execute("""
+            SELECT espn_player_id,name,position,espn_projection
+            FROM players
+            WHERE position IN ('QB','RB','WR','TE')
+        """).fetchall()]
+
+        con.execute("""
+            DELETE FROM projections
+            WHERE season=? AND source_name='ESPN-League'
+        """, (SEASON,))
+
+        inserted = 0
+        missing = []
+        for r in rows:
+            if r["espn_projection"] is None:
+                missing.append(r["name"])
+                continue
+
+            con.execute("""
+                INSERT INTO projections
+                (espn_player_id,season,source_name,projected_points,scoring_coverage,detail_json)
+                VALUES (?,?,?,?,?,?)
+                ON CONFLICT(espn_player_id,season,source_name) DO UPDATE SET
+                    projected_points=excluded.projected_points,
+                    scoring_coverage=excluded.scoring_coverage,
+                    detail_json=excluded.detail_json
+            """, (
+                r["espn_player_id"], SEASON, "ESPN-League",
+                float(r["espn_projection"]), 1.0,
+                json.dumps({
+                    "method": "espn_appliedTotal",
+                    "league_scored": True,
+                    "season": SEASON,
+                    "stat_source_id": 1
+                })
+            ))
+            inserted += 1
+
+    return {
+        "players_scored": inserted,
+        "missing_projection_count": len(missing),
+        "missing_examples": missing[:20],
+        "source": "ESPN-League",
+        "scoring_coverage": 1.0,
+    }
+
+
 def sync_draft():
-    lg = league()
+    lg = get_league()
     lg.refresh_draft(refresh_players=True, refresh_teams=False)
     team_count = max(1, len(lg.teams))
-
     rows = []
     with db() as con:
         for pick in lg.draft:
@@ -258,18 +266,18 @@ def sync_draft():
             rp = int(_safe(pick, "round_pick", 0) or 0)
             if not rnd or not rp:
                 continue
-
             overall = (rnd - 1) * team_count + rp
             team = _safe(pick, "team")
             pid = _safe(pick, "playerId")
             pname = _safe(pick, "playerName", "") or f"ESPN Player {pid}"
-
             con.execute("""
                 INSERT INTO draft_picks
-                (league_id,season,overall_pick,round_num,round_pick,espn_player_id,player_name,
-                 fantasy_team_id,fantasy_team_name,source)
+                (league_id,season,overall_pick,round_num,round_pick,espn_player_id,
+                 player_name,fantasy_team_id,fantasy_team_name,source)
                 VALUES (?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(league_id,season,overall_pick) DO UPDATE SET
+                    round_num=excluded.round_num,
+                    round_pick=excluded.round_pick,
                     espn_player_id=excluded.espn_player_id,
                     player_name=excluded.player_name,
                     fantasy_team_id=excluded.fantasy_team_id,
@@ -281,5 +289,5 @@ def sync_draft():
                 _safe(team, "team_name", "") if team else "",
                 "espn"
             ))
-            rows.append({"overall": overall, "player_name": pname})
-    return rows
+            rows.append({"overall_pick": overall, "player_name": pname})
+    return {"picks": len(rows), "latest": rows[-1] if rows else None}

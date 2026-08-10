@@ -1,114 +1,108 @@
-# Fantasy Draft Agent 2.1 — League-Scoring Native
+# Fantasy Draft Agent V3 — Local App
 
-Version 2.1 makes ESPN's own league-scored totals the authoritative ESPN input.
+V3 rebuilds the core around one deterministic rule:
 
-## Why this is better
+> FantasyPros preseason RAW statistical projections are converted to fantasy points using the scoring settings from your ESPN league.
 
-The authenticated ESPN player payload contains season-level stats records.
+The draft board then uses VBD derived from those league-scored projected points.
 
-For a full-season record:
-- `scoringPeriodId = 0`
-- `statSplitTypeId = 0`
+## Data ownership
 
-ESPN uses:
-- `statSourceId = 0` for ACTUAL stats
-- `statSourceId = 1` for PROJECTED stats
+ESPN:
+- league scoring
+- roster format
+- player IDs / rosters
+- ESPN projection shown only as a comparison
 
-Most importantly, ESPN returns `appliedTotal`.
+FantasyPros:
+- raw preseason QB/RB/WR/TE projections
 
-`appliedTotal` is the fantasy-point total AFTER ESPN applies the connected league's scoring rules.
+Our engine:
+- fantasy-point calculation
+- scoring coverage audit
+- replacement levels
+- VBD / draft order
 
-Version 2.1 therefore uses:
+## BEFORE YOU START — .env reminder
 
-- 2026 ESPN projection = season 2026 / statSourceId 1 / `appliedTotal`
-- 2025 actual = season 2025 / statSourceId 0 / `appliedTotal`
-
-This avoids re-creating your ESPN scoring rules by hand for the ESPN source.
-
-## BEFORE YOU START — restore .env
-
-The ZIP never contains your ESPN cookies.
-
-Copy the working file from 2.0.1:
-
-```bash
-cp ~/Downloads/fantasy_draft_agent_2_0_1/.env \
-   ~/Downloads/fantasy_draft_agent_2_1/.env
-```
+This update is applied inside your permanent Git repo. Your `.env` should stay there.
 
 Verify:
 
 ```bash
-ls -la ~/Downloads/fantasy_draft_agent_2_1
+cd ~/Projects/fantasy_draft_agent
+ls -la .env
 ```
 
-You should see `.env`.
+It must contain:
 
-## Install
+```text
+ESPN_LEAGUE_ID=1508500230
+ESPN_SEASON=2026
+ESPN_S2=...
+SWID=...
+MY_TEAM_NAME=Mayor of TD Town
+FANTASYPROS_API_KEY=...
+```
+
+Never commit `.env`.
+
+## Apply the V3 reset patch
+
+From the permanent repo:
 
 ```bash
-cd ~/Downloads/fantasy_draft_agent_2_1
-python3 -m venv .venv
+cd ~/Projects/fantasy_draft_agent
+git checkout main
+git pull
+git checkout -b feature/v3-core
+
+git apply ~/Downloads/v3_core_reset.patch
+```
+
+Because this is a core reset, remove any stale runtime DB:
+
+```bash
+rm -f data/fantasy_draft_agent.db
+```
+
+Install and test:
+
+```bash
 source .venv/bin/activate
 python3 -m pip install -r requirements.txt
+pytest -q
 python3 run.py
 ```
 
 Open:
+
 `http://127.0.0.1:8000`
 
-## Button order
+Click in order:
+1. Sync ESPN League + Scoring
+2. Sync ESPN Players
+3. Sync FantasyPros Raw Projections
+4. Calculate My-League Projections
+5. Build + Validate Top 300
 
-1. Sync League
-2. Sync Player Pool + ESPN Projections
-3. Build Projection Blend
-4. Build Top 300
+## Scoring accuracy
 
-The Top 300 displays both:
-- 2026 projected points in your scoring
-- 2025 actual points in your scoring
+The engine supports common linear and "Every N" ESPN rules for:
+- pass attempts/completions/yards/TD/INT
+- rush attempts/yards/TD
+- receptions/receiving yards/receiving TD
+- fumbles/fumbles lost
+- two-point conversions
 
-## Consensus source rule
+Game- and play-context bonuses (e.g. 300-yard game or 40-yard TD bonuses) cannot be perfectly derived from season-total preseason projections. V3 reports those rules and reduces the visible scoring coverage rather than pretending the output is exact.
 
-A second/consensus source is allowed into the blend ONLY if its projected points have already been converted to the same league scoring system.
+## Git commit
 
-We will not mix generic PPR projected points with your league-scored ESPN totals.
-
-## GitHub setup
-
-This project is ready for one permanent Git repository.
-
-Recommended permanent folder:
-
-```bash
-mkdir -p ~/Projects
-cp -R ~/Downloads/fantasy_draft_agent_2_1 ~/Projects/fantasy_draft_agent
-cd ~/Projects/fantasy_draft_agent
-```
-
-IMPORTANT: copy `.env` into the permanent folder too:
+After the board looks sane:
 
 ```bash
-cp ~/Downloads/fantasy_draft_agent_2_0_1/.env \
-   ~/Projects/fantasy_draft_agent/.env
-```
-
-Then initialize Git:
-
-```bash
-git init
 git add .
-git commit -m "Fantasy Draft Agent 2.1 league-scoring native"
+git commit -m "Rebuild core league-scored projection engine"
+git push -u origin feature/v3-core
 ```
-
-`.env` is excluded by `.gitignore` and must remain private.
-
-After you create an empty GitHub repository named `fantasy-draft-agent`, connect it:
-
-```bash
-git branch -M main
-git remote add origin YOUR_GITHUB_REPOSITORY_URL
-git push -u origin main
-```
-
-From that point forward, keep this one folder and update it in place.

@@ -2,8 +2,8 @@
 .venv/
 __pycache__/
 *.pyc
+.pytest_cache/
 data/*.db
-data/*.sqlite
+data/*.sqlite*
 data/*.json
-data/*.csv
 !data/README.md

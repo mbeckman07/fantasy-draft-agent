@@ -2,92 +2,300 @@
 <html>
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Fantasy Draft Agent 2.1</title>
+<title>Fantasy Draft Agent</title>
 <style>
 body{margin:0;font-family:system-ui;background:#0b1020;color:#eef3ff}
 header{padding:18px 22px;border-bottom:1px solid #27324d;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
-main{padding:16px;display:grid;grid-template-columns:1fr 1fr;gap:14px}
-.card{background:#141b2d;border:1px solid #27324d;border-radius:12px;padding:14px}.full{grid-column:1/-1}
+main{padding:16px;display:grid;grid-template-columns:1fr;gap:14px}
+.card{background:#141b2d;border:1px solid #27324d;border-radius:12px;padding:14px}
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-button,input,select{background:#10182a;color:#eef3ff;border:1px solid #33415f;border-radius:8px;padding:9px}
-button{cursor:pointer}.primary{border-color:#78dfff}.muted{color:#aab5d1}
+button{background:#10182a;color:#eef3ff;border:1px solid #33415f;border-radius:8px;padding:9px;cursor:pointer}
+.primary{border-color:#78dfff}.muted{color:#aab5d1}.good{color:#86efac}.warn{color:#fcd34d}.bad{color:#fca5a5}
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{border-bottom:1px solid #27324d;padding:7px;text-align:left}
-.scroll{max-height:560px;overflow:auto}.rec{border:1px solid #27324d;border-radius:9px;padding:10px;margin-bottom:8px}
-.score{float:right;color:#78dfff;font-weight:700}.good{color:#86efac}
-@media(max-width:900px){main{grid-template-columns:1fr}.full{grid-column:auto}}
+.scroll{max-height:650px;overflow:auto}.metrics{display:flex;gap:16px;flex-wrap:wrap}
+.metric strong{font-size:20px}
 </style>
 </head>
 <body>
-<header>
-<div><strong>🏈 Fantasy Draft Agent 2.1</strong><div class="muted">League 1508500230 • Mayor of TD Town</div></div>
-<div id="status" class="muted">Ready</div>
-</header>
+<header><div><strong>🏈 Fantasy Draft Agent V4</strong><div class="muted">League-scored projection engine</div></div><div id="status" class="muted">Ready</div></header>
 <main>
-
-<section class="card full">
-<h3>ESPN Setup</h3>
+<section class="card">
+<h3>Build Pipeline</h3>
 <div class="row">
-<button class="primary" onclick="syncLeague()">1. Sync League</button>
-<button onclick="syncPlayers()">2. Sync Player Pool + ESPN Projections</button>
-<button onclick="blend()">3. Build Projection Blend</button>
-<button class="primary" onclick="buildTop()">4. Build Top 300</button>
+<button class="primary" id="leagueBtn">1. Sync ESPN League + Scoring</button>
+<button id="playersBtn">2. Sync ESPN Players</button>
+<button id="calcBtn">3. Load ESPN League-Scored Projections</button>
+<button class="primary" id="rankBtn">4. Build + Validate Top 300</button>
 </div>
-<div class="muted" style="margin-top:8px">No direct ESPN website calls. All league/player/draft data uses espn-api.</div>
+<p class="muted">Projection Rank = raw league-scored points. VBD Rank = value over league replacement. Draft Rank combines both plus positional scarcity.</p>
+<div id="scoringNote"></div>
+</section>
+<section class="card"><div class="metrics" id="metrics"></div></section>
+
+
+<section class="card">
+<h3>League Personality</h3>
+<div id="leagueProfile" class="metrics"></div>
+<p class="muted">All replacement levels are calculated from these ESPN roster settings.</p>
 </section>
 
-<section class="card full">
-<h3>Optional Consensus Projection Source</h3>
-<div class="row">
-<input type="file" id="projFile" accept=".csv">
-<button onclick="importProj()">Import Projected-Points CSV</button>
+<section class="card" style="display:none">
+<h3>League Scoring Audit</h3>
+<div id="auditSummary" class="metrics"></div>
+<p id="auditMessage" class="muted">Sync ESPN League + Scoring to audit your rules.</p>
+<div class="scroll" style="max-height:360px">
+<table>
+<thead><tr>
+<th onclick="sortBoard('draft_rank')" style="cursor:pointer">Draft Rank ↕</th>
+<th onclick="sortBoard('name')" style="cursor:pointer">Player ↕</th>
+<th onclick="sortBoard('position')" style="cursor:pointer">Pos ↕</th>
+<th onclick="sortBoard('projection_rank')" style="cursor:pointer">Projection Rank ↕</th>
+<th onclick="sortBoard('vbd_rank')" style="cursor:pointer">VBD Rank ↕</th>
+<th onclick="sortBoard('projected_points')" style="cursor:pointer">Projected Points ↕</th>
+<th onclick="sortBoard('vbd')" style="cursor:pointer">VBD ↕</th>
+<th onclick="sortBoard('draft_score')" style="cursor:pointer">Draft Score ↕</th>
+<th>Why</th>
+</tr></thead>
+<tbody id="auditTable"></tbody>
+</table>
 </div>
-<div class="muted" style="margin-top:8px">CSV columns: name, projected_points. Optional: position, nfl_team. Import this before rebuilding the blend if you want ESPN + consensus.</div>
 </section>
 
 <section class="card">
-<h3>Recommendations</h3><div id="recs"></div>
+<div class="row" style="justify-content:space-between">
+  <div>
+    <h3>Top 300</h3>
+    <div class="muted">Default: projected points under your ESPN league scoring</div>
+  </div>
+  <label>Position
+    <select id="positionFilter" style="background:#10182a;color:#eef3ff;border:1px solid #33415f;border-radius:8px;padding:9px">
+      <option value="">All</option>
+      <option value="QB">QB</option>
+      <option value="RB">RB</option>
+      <option value="WR">WR</option>
+      <option value="TE">TE</option>
+    </select>
+  </label>
+  <label style="margin-left:8px"><input id="availableOnly" type="checkbox" checked> Available only</label>
+</div>
+<div class="scroll"><table>
+<thead><tr>
+<th onclick="sortBoard('draft_rank')" style="cursor:pointer">Draft Rank &harr;</th>
+<th onclick="sortBoard('name')" style="cursor:pointer">Player &harr;</th>
+<th onclick="sortBoard('position')" style="cursor:pointer">Pos &harr;</th>
+<th onclick="sortBoard('projection_rank')" style="cursor:pointer">Projection Rank &harr;</th>
+<th onclick="sortBoard('vbd_rank')" style="cursor:pointer">VBD Rank &harr;</th>
+<th onclick="sortBoard('projected_points')" style="cursor:pointer">Projected Points &harr;</th>
+<th onclick="sortBoard('vbd')" style="cursor:pointer">VBD &harr;</th>
+<th onclick="sortBoard('draft_score')" style="cursor:pointer">Draft Score &harr;</th>
+<th>Why</th>
+</tr></thead>
+<tbody id="board"></tbody>
+</table></div>
+</section>
+
+
+<section class="card">
+<div class="row" style="justify-content:space-between">
+  <div>
+    <h3>Live Draft</h3>
+    <div class="muted">ESPN draft sync + available-player tracking</div>
+  </div>
+  <div class="row">
+    <button id="syncDraftBtn">Sync Draft Now</button>
+    <button id="undoDraftBtn">Undo Last Pick</button>
+  </div>
+</div>
+<div id="latestPick" class="muted">No picks synced yet.</div>
+<div class="scroll" style="max-height:300px;margin-top:10px">
+<table>
+<thead><tr><th>#</th><th>Player</th><th>Fantasy Team</th><th>Source</th></tr></thead>
+<tbody id="draftTable"></tbody>
+</table>
+</div>
 </section>
 
 <section class="card">
-<h3>Draft Board</h3>
-<div class="row">
-<button onclick="syncDraft()">Sync Draft</button>
-<label>Draft slot <input id="slot" type="number" min="1" style="width:70px"></label>
-<select id="dtype"><option value="snake">Snake</option><option value="linear">Linear</option></select>
-<button onclick="setSlot()">Set Slot</button>
-</div>
-<div class="scroll" style="margin-top:10px"><table><thead><tr><th>#</th><th>Player</th><th>Team</th></tr></thead><tbody id="draft"></tbody></table></div>
+<h3>Why This Rank?</h3>
+<div id="whyPanel" class="muted">Click “Why?” next to a player.</div>
 </section>
 
-<section class="card full">
-<h3>Top 300 — Blended Projected Points</h3>
-<div class="scroll"><table><thead><tr><th>Rank</th><th>Player</th><th>Pos</th><th>NFL</th><th>2026 Proj</th><th>2025 Actual</th><th>Sources</th></tr></thead><tbody id="top300"></tbody></table></div>
-</section>
 </main>
 
 <script>
+let currentSort = 'projected_points';
+let currentDirection = 'desc';
+let draftRows = [];
+let draftedIds = new Set();
+
+function sortBoard(column) {
+    if (currentSort === column) {
+        currentDirection = currentDirection === 'desc' ? 'asc' : 'desc';
+    } else {
+        currentSort = column;
+        currentDirection =
+            ['draft_rank','projection_rank','vbd_rank','name','position'].includes(column)
+            ? 'asc' : 'desc';
+    }
+    refresh().catch(e => alert(e.message));
+}
+
+
+function renderDraft() {
+    draftedIds = new Set(
+        draftRows
+            .filter(r => r.espn_player_id != null)
+            .map(r => String(r.espn_player_id))
+    );
+
+    draftTable.innerHTML = draftRows.map(r => `<tr>
+      <td>${r.overall_pick}</td>
+      <td>${r.player_name || ''}</td>
+      <td>${r.fantasy_team_name || ''}</td>
+      <td>${r.source || ''}</td>
+    </tr>`).join('');
+
+    const last = draftRows[draftRows.length - 1];
+    latestPick.textContent = last
+      ? `Latest pick: #${last.overall_pick} ${last.player_name}${last.fantasy_team_name ? ' - ' + last.fantasy_team_name : ''}`
+      : 'No picks synced yet.';
+}
+
+async function refreshDraft() {
+    draftRows = await req('/api/draft/picks');
+    renderDraft();
+}
+
+async function syncDraftNow() {
+    try {
+        status('Syncing ESPN draft...');
+        const result = await req('/api/draft/sync', {method:'POST'});
+        await refreshDraft();
+        await refresh();
+        status(`Draft synced - ${result.picks} picks`);
+    } catch (e) {
+        status('Draft sync error');
+        alert(e.message);
+    }
+}
+
 async function req(url,opts={}){
  const r=await fetch(url,opts);const b=await r.json().catch(()=>({}));
- if(!r.ok)throw new Error(b.detail||r.statusText);return b;
+ if(!r.ok)throw new Error(b.detail||r.statusText);return b
 }
-function status(t){document.getElementById('status').textContent=t}
+const statusEl=document.getElementById('status');
+function status(t){statusEl.textContent=t}
 async function refresh(){
+ await refreshDraft();
  const s=await req('/api/state');
- status(`Players ${s.player_count} • Blended ${s.blended_count} • Ranked ${s.ranked_count}`);
- draft.innerHTML=s.draft.map(p=>`<tr><td>${p.overall_pick}</td><td>${p.player_name}</td><td>${p.fantasy_team_name||''}</td></tr>`).join('');
- const top=await req('/api/rankings/top300');
- top300.innerHTML=top.map(p=>`<tr><td>${p.rank}</td><td><strong>${p.name}</strong></td><td>${p.position}</td><td>${p.nfl_team||''}</td><td>${Number(p.projected_points).toFixed(1)}</td><td>${p.previous_actual_points==null?'':Number(p.previous_actual_points).toFixed(1)}</td><td>${p.source_count}</td></tr>`).join('');
- const r=await req('/api/recommendations?limit=10');
- recs.innerHTML=r.length?r.map((p,i)=>`<div class="rec"><span class="score">${p.projected_points.toFixed(1)} proj</span><span class="good"><strong>${i+1}. ${p.name}</strong></span> ${p.position}<div class="muted">${p.reasons.join(' • ')}</div></div>`).join(''):'<span class="muted">Build the Top 300 first.</span>';
+ metrics.innerHTML=[
+  ['Players',s.players],['Scored',s.projected],['Ranked',s.ranked]
+ ].map(x=>`<div class="metric"><div class="muted">${x[0]}</div><strong>${x[1]}</strong></div>`).join('');
+ if(s.league){
+   try{
+     const a=await req('/api/scoring/audit');
+     const exact=Math.round(Number(a.exact_offensive_coverage)*100);
+     auditSummary.innerHTML=[
+       ['Supported offense',a.supported_offense.length],
+       ['Offensive bonuses',a.offensive_context_bonus.length],
+       ['K/DST ignored',a.kicker_irrelevant.length+a.dst_irrelevant.length],
+       ['Unclassified',a.unclassified.length],
+       ['Exact offense coverage',exact+'%']
+     ].map(x=>`<div class="metric"><div class="muted">${x[0]}</div><strong>${x[1]}</strong></div>`).join('');
+
+     const rows=[];
+     const add=(category,items,treatment)=>items.forEach(x=>rows.push({category,statId:x.statId,points:x.points,treatment}));
+     add('Supported offense',a.supported_offense,'Calculated exactly from season projection');
+     add('Offensive bonus',a.offensive_context_bonus,'Not exact from season totals; excluded for now');
+     add('Kicker',a.kicker_irrelevant,'Ignored for QB/RB/WR/TE board');
+     add('D/ST',a.dst_irrelevant,'Ignored for QB/RB/WR/TE board');
+     add('Unclassified',a.unclassified,'Needs review before trusting final board');
+     auditTable.innerHTML=rows.map(x=>`<tr><td>${x.category}</td><td>${x.statId}</td><td>${x.points}</td><td>${x.treatment}</td></tr>`).join('');
+
+     if(a.unclassified.length){
+       auditMessage.className='bad';
+       auditMessage.textContent=`${a.unclassified.length} scoring rule(s) are still unclassified. We should resolve these before finalizing rankings.`;
+     }else if(a.offensive_context_bonus.length){
+       auditMessage.className='warn';
+       auditMessage.textContent=`Core offensive scoring is identified. ${a.offensive_context_bonus.length} context-based offensive bonus rule(s) remain approximate/excluded.`;
+     }else{
+       auditMessage.className='good';
+       auditMessage.textContent='All offensive scoring rules are calculated exactly from available preseason stats.';
+     }
+     scoringNote.innerHTML='';
+   }catch(e){
+     auditMessage.textContent=e.message;
+   }
+ }
+ try{
+   const lp=await req('/api/league/profile');
+   const s=lp.starters;
+   leagueProfile.innerHTML=[
+     ['Type',lp.league_personality],
+     ['Teams',lp.team_count],
+     ['QB',s.QB],
+     ['RB',s.RB],
+     ['WR',s.WR],
+     ['TE',s.TE],
+     ['FLEX',s.FLEX],
+     ['OP/SF',s.OP],
+     ['Bench',lp.bench]
+   ].map(x=>`<div class="metric"><div class="muted">${x[0]}</div><strong>${x[1]}</strong></div>`).join('');
+ }catch(e){ leagueProfile.innerHTML=''; }
+
+ const pos=(document.getElementById('positionFilter')?.value)||'';
+ let rows=await req(`/api/rankings?sort_by=${currentSort}&direction=${currentDirection}&position=${encodeURIComponent(pos)}`);
+ const availableOnly=document.getElementById('availableOnly')?.checked;
+ if(availableOnly){
+   rows=rows.filter(p=>!draftedIds.has(String(p.espn_player_id)));
+ }
+ board.innerHTML=rows.map(p=>`<tr>
+  <td>${p.draft_rank}</td><td><strong>${p.name}</strong></td><td>${p.position}${p.position_rank}</td>
+  <td>${p.projection_rank}</td><td>${p.vbd_rank}</td>
+  <td>${Number(p.projected_points).toFixed(1)}</td><td>${Number(p.vbd).toFixed(1)}</td>
+  <td>${Number(p.draft_score).toFixed(1)}</td>
+  <td><button class="whyBtn" data-id="${p.espn_player_id}">Why?</button></td>
+ </tr>`).join('');
+ document.querySelectorAll('.whyBtn').forEach(btn=>{
+   btn.addEventListener('click',async()=>{
+     try{
+       const x=await req(`/api/rankings/${btn.dataset.id}/why`);
+       whyPanel.innerHTML=`<strong>${x.name} (${x.position})</strong>
+       <div class="metrics" style="margin-top:10px">
+       ${[
+         ['Draft Rank','#'+x.draft_rank],
+         ['Projection Rank','#'+x.projection_rank],
+         ['VBD Rank','#'+x.vbd_rank],
+         ['Projected',x.projected_points],
+         ['Replacement',x.replacement_points],
+         ['VBD',x.vbd],
+         ['Draft Score',x.draft_score]
+       ].map(v=>`<div class="metric"><div class="muted">${v[0]}</div><strong>${v[1]}</strong></div>`).join('')}
+       </div><p>${x.why.join(' • ')}</p>`;
+     }catch(e){alert(e.message)}
+   });
+ });
 }
-async function syncLeague(){try{status('Syncing league…');const x=await req('/api/espn/sync-league',{method:'POST'});status(`Connected: ${x.league_name}`);await refresh()}catch(e){alert(e.message)}}
-async function syncPlayers(){try{status('Syncing players…');const x=await req('/api/espn/sync-player-pool',{method:'POST'});status(`Loaded ${x.players} players • ${x.espn_projections} ESPN projections`);await refresh()}catch(e){alert(e.message)}}
-async function importProj(){const f=projFile.files[0];if(!f){alert('Choose a CSV first');return}const form=new FormData();form.append('file',f);try{const x=await req('/api/projections/import',{method:'POST',body:form});status(`Imported ${x.imported} projections`);if(x.unmatched?.length)console.log('Unmatched',x.unmatched);await refresh()}catch(e){alert(e.message)}}
-async function blend(){try{const x=await req('/api/projections/blend',{method:'POST'});status(`Blended ${x.players} players from ${x.projection_rows} projection rows`);await refresh()}catch(e){alert(e.message)}}
-async function buildTop(){try{const x=await req('/api/rankings/build',{method:'POST'});status(`Top 300 built: ${x.players}`);await refresh()}catch(e){alert(e.message)}}
-async function syncDraft(){try{const x=await req('/api/espn/sync-draft',{method:'POST'});status(`Draft synced: ${x.picks}`);await refresh()}catch(e){alert(e.message)}}
-async function setSlot(){const n=parseInt(slot.value);if(!n)return;try{await req('/api/draft-slot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({draft_slot:n,draft_type:dtype.value})});await refresh()}catch(e){alert(e.message)}}
+async function action(url,label){
+ try{status(label+'…');const x=await req(url,{method:'POST'});console.log(x);status(label+' ✓');await refresh();return x}catch(e){status('Error');alert(e.message)}
+}
+leagueBtn.addEventListener('click',()=>action('/api/league/sync','League synced'));
+playersBtn.addEventListener('click',async()=>{try{status('Syncing ESPN players…');const x=await req('/api/players/sync',{method:'POST'});status(`Players ${x.players} • offensive projections ${x.offensive_players_with_projection}`);await refresh()}catch(e){status('Error');alert(e.message)}});
+calcBtn.addEventListener('click',()=>action('/api/projections/calculate','ESPN projections loaded'));
+rankBtn.addEventListener('click',()=>action('/api/rankings/build','Top 300 built'));
+
+availableOnly.addEventListener('change',()=>refresh().catch(e=>alert(e.message)));
+syncDraftBtn.addEventListener('click',syncDraftNow);
+undoDraftBtn.addEventListener('click',async()=>{
+  try{
+    await req('/api/draft/undo',{method:'POST'});
+    await refreshDraft();
+    await refresh();
+  }catch(e){alert(e.message)}
+});
+
+positionFilter.addEventListener('change',()=>refresh().catch(e=>alert(e.message)));
 refresh().catch(()=>{});
-setInterval(()=>syncDraft().catch(()=>{}),15000);
+setInterval(syncDraftNow,15000);
 </script>
 </body></html>
