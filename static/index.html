@@ -1,0 +1,93 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fantasy Draft Agent 2.1</title>
+<style>
+body{margin:0;font-family:system-ui;background:#0b1020;color:#eef3ff}
+header{padding:18px 22px;border-bottom:1px solid #27324d;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+main{padding:16px;display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.card{background:#141b2d;border:1px solid #27324d;border-radius:12px;padding:14px}.full{grid-column:1/-1}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+button,input,select{background:#10182a;color:#eef3ff;border:1px solid #33415f;border-radius:8px;padding:9px}
+button{cursor:pointer}.primary{border-color:#78dfff}.muted{color:#aab5d1}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{border-bottom:1px solid #27324d;padding:7px;text-align:left}
+.scroll{max-height:560px;overflow:auto}.rec{border:1px solid #27324d;border-radius:9px;padding:10px;margin-bottom:8px}
+.score{float:right;color:#78dfff;font-weight:700}.good{color:#86efac}
+@media(max-width:900px){main{grid-template-columns:1fr}.full{grid-column:auto}}
+</style>
+</head>
+<body>
+<header>
+<div><strong>🏈 Fantasy Draft Agent 2.1</strong><div class="muted">League 1508500230 • Mayor of TD Town</div></div>
+<div id="status" class="muted">Ready</div>
+</header>
+<main>
+
+<section class="card full">
+<h3>ESPN Setup</h3>
+<div class="row">
+<button class="primary" onclick="syncLeague()">1. Sync League</button>
+<button onclick="syncPlayers()">2. Sync Player Pool + ESPN Projections</button>
+<button onclick="blend()">3. Build Projection Blend</button>
+<button class="primary" onclick="buildTop()">4. Build Top 300</button>
+</div>
+<div class="muted" style="margin-top:8px">No direct ESPN website calls. All league/player/draft data uses espn-api.</div>
+</section>
+
+<section class="card full">
+<h3>Optional Consensus Projection Source</h3>
+<div class="row">
+<input type="file" id="projFile" accept=".csv">
+<button onclick="importProj()">Import Projected-Points CSV</button>
+</div>
+<div class="muted" style="margin-top:8px">CSV columns: name, projected_points. Optional: position, nfl_team. Import this before rebuilding the blend if you want ESPN + consensus.</div>
+</section>
+
+<section class="card">
+<h3>Recommendations</h3><div id="recs"></div>
+</section>
+
+<section class="card">
+<h3>Draft Board</h3>
+<div class="row">
+<button onclick="syncDraft()">Sync Draft</button>
+<label>Draft slot <input id="slot" type="number" min="1" style="width:70px"></label>
+<select id="dtype"><option value="snake">Snake</option><option value="linear">Linear</option></select>
+<button onclick="setSlot()">Set Slot</button>
+</div>
+<div class="scroll" style="margin-top:10px"><table><thead><tr><th>#</th><th>Player</th><th>Team</th></tr></thead><tbody id="draft"></tbody></table></div>
+</section>
+
+<section class="card full">
+<h3>Top 300 — Blended Projected Points</h3>
+<div class="scroll"><table><thead><tr><th>Rank</th><th>Player</th><th>Pos</th><th>NFL</th><th>2026 Proj</th><th>2025 Actual</th><th>Sources</th></tr></thead><tbody id="top300"></tbody></table></div>
+</section>
+</main>
+
+<script>
+async function req(url,opts={}){
+ const r=await fetch(url,opts);const b=await r.json().catch(()=>({}));
+ if(!r.ok)throw new Error(b.detail||r.statusText);return b;
+}
+function status(t){document.getElementById('status').textContent=t}
+async function refresh(){
+ const s=await req('/api/state');
+ status(`Players ${s.player_count} • Blended ${s.blended_count} • Ranked ${s.ranked_count}`);
+ draft.innerHTML=s.draft.map(p=>`<tr><td>${p.overall_pick}</td><td>${p.player_name}</td><td>${p.fantasy_team_name||''}</td></tr>`).join('');
+ const top=await req('/api/rankings/top300');
+ top300.innerHTML=top.map(p=>`<tr><td>${p.rank}</td><td><strong>${p.name}</strong></td><td>${p.position}</td><td>${p.nfl_team||''}</td><td>${Number(p.projected_points).toFixed(1)}</td><td>${p.previous_actual_points==null?'':Number(p.previous_actual_points).toFixed(1)}</td><td>${p.source_count}</td></tr>`).join('');
+ const r=await req('/api/recommendations?limit=10');
+ recs.innerHTML=r.length?r.map((p,i)=>`<div class="rec"><span class="score">${p.projected_points.toFixed(1)} proj</span><span class="good"><strong>${i+1}. ${p.name}</strong></span> ${p.position}<div class="muted">${p.reasons.join(' • ')}</div></div>`).join(''):'<span class="muted">Build the Top 300 first.</span>';
+}
+async function syncLeague(){try{status('Syncing league…');const x=await req('/api/espn/sync-league',{method:'POST'});status(`Connected: ${x.league_name}`);await refresh()}catch(e){alert(e.message)}}
+async function syncPlayers(){try{status('Syncing players…');const x=await req('/api/espn/sync-player-pool',{method:'POST'});status(`Loaded ${x.players} players • ${x.espn_projections} ESPN projections`);await refresh()}catch(e){alert(e.message)}}
+async function importProj(){const f=projFile.files[0];if(!f){alert('Choose a CSV first');return}const form=new FormData();form.append('file',f);try{const x=await req('/api/projections/import',{method:'POST',body:form});status(`Imported ${x.imported} projections`);if(x.unmatched?.length)console.log('Unmatched',x.unmatched);await refresh()}catch(e){alert(e.message)}}
+async function blend(){try{const x=await req('/api/projections/blend',{method:'POST'});status(`Blended ${x.players} players from ${x.projection_rows} projection rows`);await refresh()}catch(e){alert(e.message)}}
+async function buildTop(){try{const x=await req('/api/rankings/build',{method:'POST'});status(`Top 300 built: ${x.players}`);await refresh()}catch(e){alert(e.message)}}
+async function syncDraft(){try{const x=await req('/api/espn/sync-draft',{method:'POST'});status(`Draft synced: ${x.picks}`);await refresh()}catch(e){alert(e.message)}}
+async function setSlot(){const n=parseInt(slot.value);if(!n)return;try{await req('/api/draft-slot',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({draft_slot:n,draft_type:dtype.value})});await refresh()}catch(e){alert(e.message)}}
+refresh().catch(()=>{});
+setInterval(()=>syncDraft().catch(()=>{}),15000);
+</script>
+</body></html>

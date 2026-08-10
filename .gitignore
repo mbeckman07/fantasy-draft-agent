@@ -1,0 +1,9 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+data/*.db
+data/*.sqlite
+data/*.json
+data/*.csv
+!data/README.md
