@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Fantasy Draft Agent 2.1</title>
+<title>Fantasy Draft Agent</title>
 <style>
 body{margin:0;font-family:system-ui;background:#0b1020;color:#eef3ff}
 header{padding:18px 22px;border-bottom:1px solid #27324d;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
@@ -19,7 +19,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{border-bottom:1px
 </head>
 <body>
 <header>
-<div><strong>🏈 Fantasy Draft Agent 2.1</strong><div class="muted">League 1508500230 • Mayor of TD Town</div></div>
+<div><strong>🏈 Fantasy Draft Agent</strong><div class="muted">League 1508500230 • Mayor of TD Town</div></div>
 <div id="status" class="muted">Ready</div>
 </header>
 <main>
@@ -29,8 +29,8 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{border-bottom:1px
 <div class="row">
 <button class="primary" onclick="syncLeague()">1. Sync League</button>
 <button onclick="syncPlayers()">2. Sync Player Pool + ESPN Projections</button>
-<button onclick="blend()">3. Build Projection Blend</button>
-<button class="primary" onclick="buildTop()">4. Build Top 300</button>
+<button onclick="syncFantasyPros()">3. Sync FantasyPros</button><button onclick="blend()">4. Build Projection Blend</button>
+<button class="primary" onclick="buildTop()">5. Build Top 300</button>
 </div>
 <div class="muted" style="margin-top:8px">No direct ESPN website calls. All league/player/draft data uses espn-api.</div>
 </section>
@@ -82,6 +82,7 @@ async function refresh(){
 }
 async function syncLeague(){try{status('Syncing league…');const x=await req('/api/espn/sync-league',{method:'POST'});status(`Connected: ${x.league_name}`);await refresh()}catch(e){alert(e.message)}}
 async function syncPlayers(){try{status('Syncing players…');const x=await req('/api/espn/sync-player-pool',{method:'POST'});status(`Loaded ${x.players} players • ${x.espn_projections} ESPN projections`);await refresh()}catch(e){alert(e.message)}}
+async function syncFantasyPros(){try{status('Syncing FantasyPros raw projections…');const x=await req('/api/projections/sync-fantasypros',{method:'POST'});status(`FantasyPros: ${x.imported} players • ${(x.average_scoring_coverage*100).toFixed(0)}% league-scoring coverage`);await refresh()}catch(e){alert(e.message)}}
 async function importProj(){const f=projFile.files[0];if(!f){alert('Choose a CSV first');return}const form=new FormData();form.append('file',f);try{const x=await req('/api/projections/import',{method:'POST',body:form});status(`Imported ${x.imported} projections`);if(x.unmatched?.length)console.log('Unmatched',x.unmatched);await refresh()}catch(e){alert(e.message)}}
 async function blend(){try{const x=await req('/api/projections/blend',{method:'POST'});status(`Blended ${x.players} players from ${x.projection_rows} projection rows`);await refresh()}catch(e){alert(e.message)}}
 async function buildTop(){try{const x=await req('/api/rankings/build',{method:'POST'});status(`Top 300 built: ${x.players}`);await refresh()}catch(e){alert(e.message)}}

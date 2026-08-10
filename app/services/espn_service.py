@@ -167,6 +167,79 @@ def _extract_rank(player):
             return float(v)
     return None
 
+
+def _infer_scoring_coefficients_from_record(record):
+    """
+    Infer linear ESPN scoring multipliers from a player season record by comparing
+    appliedStats (fantasy points by statId) to raw stats (raw stat values).
+
+    For a linear scoring rule:
+        multiplier ~= appliedStats[statId] / stats[statId]
+
+    We aggregate these ratios across many players and take a robust median later.
+    """
+    if not isinstance(record, dict):
+        return {}
+
+    raw = record.get("stats") or {}
+    applied = record.get("appliedStats") or {}
+    out = {}
+
+    for stat_id, applied_points in applied.items():
+        raw_value = raw.get(stat_id)
+        if raw_value is None:
+            raw_value = raw.get(str(stat_id))
+        if raw_value in (None, 0, 0.0):
+            continue
+
+        try:
+            raw_value = float(raw_value)
+            applied_points = float(applied_points)
+        except Exception:
+            continue
+
+        # Ratio can be negative for penalty categories; that's valid.
+        out[str(stat_id)] = applied_points / raw_value
+
+    return out
+
+
+def _median(values):
+    vals = sorted(float(v) for v in values)
+    if not vals:
+        return None
+    n = len(vals)
+    mid = n // 2
+    return vals[mid] if n % 2 else (vals[mid - 1] + vals[mid]) / 2.0
+
+
+def _save_inferred_scoring_profile(samples_by_stat):
+    profile = {}
+    for stat_id, values in samples_by_stat.items():
+        if not values:
+            continue
+        med = _median(values)
+        if med is None:
+            continue
+        # Require at least 2 supporting player records where possible.
+        profile[str(stat_id)] = {
+            "multiplier": round(float(med), 8),
+            "samples": len(values),
+            "method": "inferred_from_espn_appliedStats",
+        }
+
+    with db() as con:
+        row = con.execute("SELECT * FROM config WHERE id=1").fetchone()
+        if row:
+            cols = {r["name"] for r in con.execute("PRAGMA table_info(config)").fetchall()}
+            if "scoring_profile_json" in cols:
+                import json
+                con.execute(
+                    "UPDATE config SET scoring_profile_json=? WHERE id=1",
+                    (json.dumps(profile),)
+                )
+    return profile
+
 def sync_player_pool(limit=700):
     lg = league()
 
@@ -190,6 +263,7 @@ def sync_player_pool(limit=700):
     now = datetime.now(timezone.utc).isoformat()
     count = 0
     projection_count = 0
+    scoring_samples = {}
 
     with db() as con:
         # Refresh ESPN's projection source cleanly each time.
@@ -212,6 +286,11 @@ def sync_player_pool(limit=700):
             rank = _extract_rank(p)
             previous_actual = _extract_previous_actual_points(p)
 
+            # Learn scoring coefficients from ESPN's 2026 full-season projection record.
+            projected_record = _season_stat_record(p, SEASON, 1)
+            for stat_id, ratio in _infer_scoring_coefficients_from_record(projected_record).items():
+                scoring_samples.setdefault(stat_id, []).append(ratio)
+
             con.execute("""
                 INSERT INTO players
                 (espn_player_id,name,position,nfl_team,injury_status,bye_week,espn_projected_points,previous_actual_points,espn_rank,updated_at)
@@ -231,19 +310,22 @@ def sync_player_pool(limit=700):
             if proj is not None:
                 con.execute("""
                     INSERT INTO projection_sources
-                    (espn_player_id,season,source_name,projected_points,source_weight)
-                    VALUES (?,?,?,?,?)
+                    (espn_player_id,season,source_name,projected_points,source_weight,league_scored,scoring_coverage)
+                    VALUES (?,?,?,?,?,?,?)
                     ON CONFLICT(espn_player_id,season,source_name) DO UPDATE SET
                         projected_points=excluded.projected_points,
                         source_weight=excluded.source_weight
-                """, (pid, SEASON, "ESPN", proj, 0.50))
+                """, (pid, SEASON, "ESPN", proj, 0.50, 1, 1.0))
                 projection_count += 1
             count += 1
+
+    scoring_profile = _save_inferred_scoring_profile(scoring_samples)
 
     return {
         "players": count,
         "espn_projections": projection_count,
-        "missing_projections": count - projection_count
+        "missing_projections": count - projection_count,
+        "inferred_scoring_rules": len(scoring_profile)
     }
 
 def sync_draft():

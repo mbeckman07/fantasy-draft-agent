@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS config (
     my_team_name TEXT,
     draft_slot INTEGER,
     draft_type TEXT DEFAULT 'snake',
+    scoring_profile_json TEXT,
     updated_at TEXT
 );
 
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS projection_sources (
     source_name TEXT NOT NULL,
     projected_points REAL,
     source_weight REAL NOT NULL DEFAULT 1.0,
+    league_scored INTEGER NOT NULL DEFAULT 0,
+    scoring_coverage REAL NOT NULL DEFAULT 1.0,
     PRIMARY KEY (espn_player_id, season, source_name)
 );
 

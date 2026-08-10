@@ -5,11 +5,11 @@ from pydantic import BaseModel
 
 from app.db.database import init_db, db
 from app.services.espn_service import sync_league, sync_player_pool, sync_draft
-from app.services.projection_service import import_projection_csv, build_blend
+from app.services.projection_service import import_projection_csv, build_blend, sync_fantasypros, projection_status
 from app.services.ranking_service import build_top300, get_top300
 from app.services.draft_service import set_slot, recommendations, state
 
-app=FastAPI(title="Fantasy Draft Agent 2.0",version="2.1.0")
+app=FastAPI(title="Fantasy Draft Agent",version="2.2.0")
 app.mount("/static",StaticFiles(directory="static"),name="static")
 
 class SlotIn(BaseModel):
@@ -26,7 +26,7 @@ def home():
 
 @app.get("/api/health")
 def health():
-    return {"ok":True,"version":"2.1.0"}
+    return {"ok":True,"version":"2.2.0"}
 
 @app.post("/api/espn/sync-league")
 def api_sync_league():
@@ -50,6 +50,18 @@ async def api_import_projection(file:UploadFile=File(...)):
         return import_projection_csv(text)
     except Exception as e:
         raise HTTPException(status_code=400,detail=str(e))
+
+
+@app.post("/api/projections/sync-fantasypros")
+def api_sync_fantasypros():
+    try:
+        return sync_fantasypros()
+    except Exception as e:
+        raise HTTPException(status_code=400,detail=str(e))
+
+@app.get("/api/projections/status")
+def api_projection_status():
+    return projection_status()
 
 @app.post("/api/projections/blend")
 def api_blend():
